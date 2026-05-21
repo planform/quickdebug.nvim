@@ -1,0 +1,213 @@
+*quickdebug.txt*  Quick GDB/gdbserver debugging for Neovim
+
+Author:   Steve
+License:  MIT
+Homepage: https://github.com/planform/quickdebug.nvim
+
+==============================================================================
+CONTENTS                                                   *quickdebug-contents*
+
+  1. Introduction ............. |quickdebug-introduction|
+  2. Requirements ............. |quickdebug-requirements|
+  3. Setup .................... |quickdebug-setup|
+  4. Project Config ........... |quickdebug-config|
+  5. Commands ................. |quickdebug-commands|
+  6. Lua API .................. |quickdebug-api|
+  7. Keymaps .................. |quickdebug-keymaps|
+
+==============================================================================
+INTRODUCTION                                           *quickdebug-introduction*
+
+quickdebug.nvim provides one-key compile-and-debug for C/C++ projects,
+supporting both local GDB sessions and remote gdbserver debugging.
+
+Features:
+  - Per-project JSON config file (.nvim/debug.json)
+  - Local GDB debugging via nvim-dap + cppdbg adapter
+  - Remote gdbserver: auto SCP deploy + SSH launch + DAP attach
+  - SSH password authentication via sshpass (for embedded environments)
+  - Full debug UI via nvim-dap-ui (variables, scopes, threads, watches)
+  - Inline variable values via nvim-dap-virtual-text
+
+==============================================================================
+REQUIREMENTS                                           *quickdebug-requirements*
+
+Required:
+  - Neovim >= 0.10
+  - mfussenegger/nvim-dap
+  - rcarriga/nvim-dap-ui + nvim-neotest/nvim-nio
+  - cppdbg adapter (install via :MasonInstall cpptools)
+  - gdb (local machine)
+
+Optional:
+  - theHamsta/nvim-dap-virtual-text  (inline variable display)
+  - sshpass                          (SSH password auth; apt install sshpass)
+  - jay-babu/mason-nvim-dap.nvim     (auto-install cppdbg via mason)
+
+==============================================================================
+SETUP                                                         *quickdebug-setup*
+
+lazy.nvim example: >lua
+  {
+    "planform/quickdebug.nvim",
+    dependencies = {
+      { "mfussenegger/nvim-dap" },
+      { "rcarriga/nvim-dap-ui", dependencies = { "nvim-neotest/nvim-nio" } },
+      { "theHamsta/nvim-dap-virtual-text" },
+      { "jay-babu/mason-nvim-dap.nvim", dependencies = { "williamboman/mason.nvim" } },
+    },
+    config = function()
+      require("mason-nvim-dap").setup({ ensure_installed = { "cppdbg" } })
+      require("quickdebug").setup()
+    end,
+  }
+<
+
+setup() options: >lua
+  require("quickdebug").setup({
+    adapter_path  = "",    -- override OpenDebugAD7 path (auto-detected if empty)
+    dapui         = {},    -- forwarded to dapui.setup()
+    virtual_text  = { highlight_changed_variables = true },
+  })
+<
+
+==============================================================================
+PROJECT CONFIG                                               *quickdebug-config*
+
+Create .nvim/debug.json in your project root (alongside CMakeLists.txt, etc.).
+quickdebug searches upward from the current buffer's directory to find it
+(falls back to cwd if the buffer has no associated file). This ensures the
+correct config is loaded when multiple projects are open in one Neovim session.
+
+Full example: >json
+  {
+    "build_cmd": "cmake --build build --parallel 4",
+    "binary": "build/my_program",
+    "args": [],
+    "gdb_path": "",
+    "remote": {
+      "host": "192.168.1.100",
+      "user": "root",
+      "password": "secret",
+      "ssh_port": 22,
+      "debug_port": 2345,
+      "remote_path": "/tmp/my_program",
+      "gdbserver": "gdbserver"
+    }
+  }
+<
+
+Fields:
+  build_cmd     Shell command to build the project.
+  binary        Path to compiled binary, relative to project root.
+  args          List of program arguments (passed to GDB or gdbserver).
+  gdb_path      Path to local gdb binary. Auto-detected if empty.
+  pre_debug           Shell command run in project root before the debug session starts.
+  post_debug          Shell command run in project root after the session ends or is terminated.
+  connect_timeout     Seconds GDB retries connecting to gdbserver before giving up (default: 4).
+                      GDB retries at 1-second intervals. Increase for slow networks or targets
+                      with long startup times.
+  remote              Remote debug configuration (optional).
+
+Remote fields:
+  host          Remote hostname or IP address.
+  user          SSH username.
+  password      SSH password. If set, sshpass must be installed.
+                Leave empty or omit for key-based auth.
+  ssh_port      SSH port (default: 22).
+  debug_port    TCP port gdbserver will listen on.
+  remote_path   Full path to the binary on the remote host.
+  gdbserver     gdbserver executable name/path on remote (default: "gdbserver").
+
+WARNING: If password is set, add .nvim/debug.json to .gitignore. ~
+
+==============================================================================
+COMMANDS                                                   *quickdebug-commands*
+
+:QuickdebugBuild                                         *:QuickdebugBuild*
+    Build the project using build_cmd from .nvim/debug.json.
+    Opens a split terminal window running in the project root directory.
+
+:QuickdebugDebug                                         *:QuickdebugDebug*
+    Auto-detect local vs remote from config and launch the appropriate session.
+    Equivalent to |:QuickdebugRemote| when a "remote" section is present,
+    otherwise equivalent to |:QuickdebugLocal|.
+
+:QuickdebugLocal                                         *:QuickdebugLocal*
+    Force a local GDB debug session. Reads binary and args from config.
+    nvim-dap-ui opens automatically.
+
+:QuickdebugRemote                                        *:QuickdebugRemote*
+    Force remote mode: deploy binary via SCP, start gdbserver on the remote
+    host, poll until the port is ready, then attach nvim-dap.
+
+:QuickdebugDeploy                                        *:QuickdebugDeploy*
+    SCP the binary to the remote host only. No debug session is started.
+    Useful for updating the binary before manually attaching.
+
+:QuickdebugKill                                          *:QuickdebugKill*
+    Kill the gdbserver process on the remote host (pkill by port).
+
+==============================================================================
+LUA API                                                        *quickdebug-api*
+
+require("quickdebug").setup({opts})                      *quickdebug.setup()*
+    Initialize the plugin. Must be called before using other functions.
+    Note: sets vim.o.mousemodel = "popup_setpos" to enable the right-click
+    breakpoint menu, overriding any prior mousemodel setting.
+
+require("quickdebug").build()                            *quickdebug.build()*
+    Same as |:QuickdebugBuild|.
+
+require("quickdebug").debug()                            *quickdebug.debug()*
+    Same as |:QuickdebugDebug|.
+
+require("quickdebug").debug_local()                *quickdebug.debug_local()*
+    Same as |:QuickdebugLocal|.
+
+require("quickdebug").debug_remote()              *quickdebug.debug_remote()*
+    Same as |:QuickdebugRemote|.
+
+require("quickdebug").deploy()                          *quickdebug.deploy()*
+    Same as |:QuickdebugDeploy|.
+
+require("quickdebug").kill_gdbserver()        *quickdebug.kill_gdbserver()*
+    Same as |:QuickdebugKill|.
+
+require("quickdebug").quit_debug()                  *quickdebug.quit_debug()*
+    Terminate the active debug session and close the dapui tab cleanly.
+    Also runs the post_debug hook if one is configured.
+    Use this as your quit binding instead of dap.terminate() to ensure the
+    UI tab is properly closed.
+
+==============================================================================
+KEYMAPS                                                    *quickdebug-keymaps*
+
+quickdebug does not define any keymaps. Add them in your config: >lua
+
+  local map = vim.keymap.set
+  -- DAP execution control
+  map("n", "<F5>",  function() require("dap").continue() end)
+  map("n", "<F10>", function() require("dap").step_over() end)
+  map("n", "<F11>", function() require("dap").step_into() end)
+  map("n", "<F12>", function() require("dap").step_out() end)
+
+  -- quickdebug project operations
+  map("n", "<leader>db", function() require("quickdebug").build() end)
+  map("n", "<leader>dl", function() require("quickdebug").debug() end)
+  map("n", "<leader>dr", function() require("quickdebug").debug_remote() end)
+  map("n", "<leader>dd", function() require("quickdebug").deploy() end)
+  map("n", "<leader>dk", function() require("quickdebug").kill_gdbserver() end)
+
+  -- DAP breakpoints and UI
+  map("n", "<leader>dB", function() require("dap").toggle_breakpoint() end)
+  map("n", "<leader>dC", function()
+    require("dap").set_breakpoint(vim.fn.input("Condition: "))
+  end)
+  map("n", "<leader>du", function() require("dapui").toggle() end)
+  map({ "n", "v" }, "<leader>de", function() require("dapui").eval() end)
+  map("n", "<leader>dq", function() require("quickdebug").quit_debug() end)
+<
+
+==============================================================================
+vim:tw=78:ts=8:ft=help:norl:
